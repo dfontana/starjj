@@ -14,7 +14,7 @@ use jj_cli::{
 use jj_lib::{
     backend::CommitId,
     commit::Commit,
-    conflicts::ConflictMarkerStyle,
+    conflicts::{ConflictMarkerStyle, ConflictMaterializeOptions},
     copies::CopyRecords,
     fileset::FilesetExpression,
     object_id::ObjectId as _,
@@ -78,11 +78,11 @@ async fn gather(helper: &CommandHelper) -> Result<String, CommandError> {
 
     // Working-copy trees, used by both the state and metrics modules.
     let tree = commit.tree();
-    let parent_tree = commit.parent_tree(repo.as_ref()).await?;
+    let parent_tree = commit.parent_tree(repo.index()).await?;
     let empty = tree.tree_ids() == parent_tree.tree_ids();
 
     // State warnings.
-    push_state(&mut out, &ws, &repo, &commit, &wc_id, empty)?;
+    push_state(&mut out, &ws, &repo, &commit, &wc_id, empty).await?;
 
     // Diff metrics.
     push_metrics(&mut out, &repo, &commit, &parent_tree, &tree).await?;
@@ -156,7 +156,7 @@ fn push_bookmarks(out: &mut String, bookmarks: &BTreeMap<String, usize>) {
     out.push_str(SEP);
 }
 
-fn push_state(
+async fn push_state(
     out: &mut String,
     ws: &WorkspaceCommandHelper,
     repo: &ReadonlyRepo,
@@ -168,7 +168,7 @@ fn push_state(
 
     // Resolve the change id to detect hidden/divergent commits. Hidden means no
     // visible target remains; divergent means more than one.
-    let (hidden, divergent) = match repo.resolve_change_id(commit.change_id())? {
+    let (hidden, divergent) = match repo.resolve_change_id(commit.change_id()).await? {
         Some(resolved) => (
             resolved.visible_with_offsets().next().is_none(),
             resolved.is_divergent(),
@@ -176,7 +176,7 @@ fn push_state(
         None => (true, false),
     };
 
-    let immutable = is_immutable(ws, wc_id)?;
+    let immutable = is_immutable(ws, wc_id).await?;
 
     let mut parts: Vec<(&str, &str)> = Vec::new();
     if conflict {
@@ -212,12 +212,12 @@ fn push_state(
 /// Is the working-copy commit immutable? Intersect `immutable()` with the
 /// single commit so the revset engine short-circuits, rather than materialising
 /// the entire immutable history and scanning it in Rust on every render.
-fn is_immutable(ws: &WorkspaceCommandHelper, wc_id: &CommitId) -> Result<bool, CommandError> {
+async fn is_immutable(ws: &WorkspaceCommandHelper, wc_id: &CommitId) -> Result<bool, CommandError> {
     let revset = ws.parse_revset(
         &Ui::null(),
         &RevisionArg::from(format!("immutable() & {}", wc_id.hex())),
     )?;
-    Ok(!revset.evaluate()?.is_empty())
+    Ok(!revset.evaluate()?.is_empty().await?)
 }
 
 async fn push_metrics(
@@ -236,12 +236,16 @@ async fn push_metrics(
         copy_records.add_records(records);
     }
 
-    let tree_diff = parent_tree.diff_stream_with_copies(tree, &matcher, &copy_records);
+    let tree_diff = parent_tree.diff_with_copies(tree, &matcher, &copy_records);
     let stats = DiffStats::calculate(
         store,
         tree_diff,
         &DiffStatOptions::default(),
-        ConflictMarkerStyle::Diff,
+        &ConflictMaterializeOptions {
+            marker_style: ConflictMarkerStyle::Diff,
+            marker_len: None,
+            merge: store.merge_options().clone(),
+        },
     )
     .await?;
 

@@ -4,8 +4,8 @@ version = "0.1.2"
 edition = "2024"
 
 [dependencies]
-jj-lib = "0.42"
-jj-cli = "0.42"
+jj-lib = "0.47.1"
+jj-cli = "0.47.1"
 clap = { version = "4", features = ["derive"] }
 
 [profile.release]
